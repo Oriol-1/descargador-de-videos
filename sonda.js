@@ -162,9 +162,22 @@
     return r;
   };
 
+  // Campos que piden datos delicados (para avisar de posibles páginas de phishing).
+  const camposSensibles = () => {
+    const tipos = [];
+    const alguno = (sel) => [...document.querySelectorAll(sel)].some(visible);
+    if (alguno("input[type=password]")) tipos.push("una contraseña");
+    if (alguno('input[autocomplete^="cc-"], input[name*="card" i], input[id*="card" i], ' +
+               'input[name*="tarjeta" i], input[id*="tarjeta" i], input[name*="cvv" i], input[name*="cvc" i]')) {
+      tipos.push("datos de tarjeta");
+    }
+    return tipos;
+  };
+
   // ---------------------------------------------------------------- informe periódico
   const informar = () => {
     const anuncio = anuncioEnPantalla();
+    const sensibles = camposSensibles();
     const elementos = [];
     for (const el of document.querySelectorAll("video, audio")) {
       const r = el.getBoundingClientRect();
@@ -189,8 +202,8 @@
       const ms = mediaSources.get(info.ms);
       sbs.push({ sb: id, ms: info.ms, cargado, duracion: ms && Number.isFinite(ms.duration) ? ms.duration : null });
     }
-    if (elementos.length || sbs.length || anuncio) {
-      enviar("estado", { elementos, buffers: sbs, anuncio, meta: metadatos(), url: location.href });
+    if (elementos.length || sbs.length || anuncio || sensibles.length) {
+      enviar("estado", { elementos, buffers: sbs, anuncio, sensibles, meta: metadatos(), url: location.href });
     }
   };
   setInterval(informar, 400);

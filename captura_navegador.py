@@ -12,6 +12,8 @@ Los flujos con DRM (Widevine, PlayReady, FairPlay, ClearKey) se detectan y NO se
 
 import base64
 import copy
+import ipaddress
+import socket
 import math
 import re
 import shutil
@@ -35,10 +37,28 @@ SERVIDORES_ANUNCIO = (
     "fwmrm.net", "freewheel.tv", "tremorhub.com", "smartadserver.com", "innovid.com",
     "serving-sys.com", "moatads.com", "adform.net", "criteo.com", "yieldmo.com", "connatix.com",
     "aniview.com", "vidazoo.com", "primis.tech", "ads.stickyadstv.com", "adsafeprotected.com",
+    "googletagservices.com", "adservice.google.com", "taboola.com", "outbrain.com", "mgid.com",
+    "revcontent.com", "ezoic.net",
+    # Redes de ventanas emergentes y publicidad engañosa (fuente habitual de phishing y malware)
+    "popads.net", "popcash.net", "propellerads.com", "adsterra.com", "exoclick.com", "juicyads.com",
+    "trafficjunky.net", "adcash.com", "hilltopads.net", "clickadu.com", "onclickads.net",
+    "onclkds.com", "galaksion.com", "admaven.com", "ad-maven.com", "a-ads.com", "zeropark.com",
+    "realsrv.com", "tsyndicate.com", "adspyglass.com", "bidgear.com", "monetag.com",
+    "richads.com", "evadav.com", "pushground.com", "clickaine.com", "trafficstars.com",
 )
+# Peticiones a estos servidores se cortan en el navegador de captura (si la protección está activa).
+PATRON_BLOQUEO = re.compile(r"^[a-z]+://([^/?#]*\.)?(" + "|".join(re.escape(s) for s in SERVIDORES_ANUNCIO)
+                            + r")(:\d+)?([/?#]|$)", re.I)
+# Playwright lanza el navegador sin estas protecciones; en uso real se recuperan.
+PROTECCIONES_DESACTIVADAS = ["--disable-popup-blocking", "--disable-client-side-phishing-detection",
+                             "--disable-background-networking", "--disable-component-update"]
 PALABRAS_ANUNCIO = {"ad", "ads", "advert", "advertisement", "preroll", "midroll", "postroll",
                     "anuncio", "publicidad", "commercial", "sponsor"}
-LIMITE_MEMORIA = 8 * 1024 ** 3  # no copiar más de 8 GB de un mismo reproductor
+LIMITE_MEMORIA = 8 * 1024 ** 3  # no copiar más de 8 GB en total desde los reproductores
+# Identificadores que genera la sonda. La página también puede llamar al canal de la sonda,
+# así que TODO lo que llega por él se valida antes de usarlo (nunca se usa como ruta sin comprobar).
+ID_SONDA = re.compile(r"^(ms|sb|el)[a-z0-9]{1,12}-\d{1,9}$")
+MAX_ELEMENTOS = 300
 
 
 # --------------------------------------------------------------------------- utilidades
@@ -53,6 +73,47 @@ def url_publicitaria(url):
     ruta = urlsplit(url or "").path
     directorios = unquote(ruta).casefold().split("/")[:-1]
     return any(d in RUTAS_ANUNCIO for d in directorios)
+
+
+def sitio(url_o_host):
+    """Dominio registrable aproximado: 'a.b.ejemplo.com' -> 'ejemplo.com', 'x.ejemplo.co.uk' -> 'ejemplo.co.uk'."""
+    host = (urlsplit(url_o_host).hostname if "://" in url_o_host else url_o_host) or ""
+    host = host.casefold().rstrip(".")
+    partes = host.split(".")
+    if re.fullmatch(r"[\d.]+|\[.*\]|localhost", host) or len(partes) <= 2:
+        return host
+    if partes[-2] in {"co", "com", "org", "net", "gov", "gob", "edu", "ac", "nom"} and len(partes[-1]) == 2:
+        return ".".join(partes[-3:])
+    return ".".join(partes[-2:])
+
+
+def red_privada(url):
+    """True si la URL apunta a este equipo o a la red local (o no es http/https)."""
+    partes = urlsplit(url or "")
+    if partes.scheme not in ("http", "https"):
+        return True
+    host = (partes.hostname or "").strip("[]")
+    if not host or host == "localhost" or host.endswith((".local", ".localhost", ".internal", ".lan")):
+        return True
+    try:
+        ips = [ipaddress.ip_address(host)]
+    except ValueError:
+        try:
+            ips = [ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, None)]
+        except (OSError, ValueError):
+            return False  # no se resuelve: la descarga fallará sola
+    return any(i.is_private or i.is_loopback or i.is_link_local or i.is_reserved or i.is_multicast
+               or i.is_unspecified for i in ips)
+
+
+def comprobar_destinos(urls, origen):
+    """Un manifiesto de internet no puede mandar a descargar de este equipo ni de la red local."""
+    if red_privada(origen):
+        return  # el propio manifiesto es local (pruebas, servidor casero): se permite
+    for url in urls:
+        if red_privada(url):
+            raise RuntimeError(f"El manifiesto apunta a una dirección local o no permitida ({url[:80]}); "
+                               "se ha detenido la descarga por seguridad.")
 
 
 def servidor_publicitario(url):
@@ -364,7 +425,8 @@ class Captura:
     """
 
     def __init__(self, enlace, carpeta, *, log, estado, avisar, ordenes, cancelado,
-                 automatico=False, perfil=None, limite=180, error_cancelado=KeyboardInterrupt):
+                 automatico=False, perfil=None, limite=180, error_cancelado=KeyboardInterrupt,
+                 proteger=True):
         self.enlace = enlace
         self.carpeta = Path(carpeta)
         self.log, self.estado, self.avisar = log, estado, avisar
@@ -373,6 +435,19 @@ class Captura:
         self.perfil = perfil
         self.limite = limite
         self.error_cancelado = error_cancelado
+        self.proteger = proteger        # bloquear publicidad, ventanas emergentes, descargas y avisos
+        self.contexto = None
+        self.bloqueados = {}            # servidor publicitario -> peticiones cortadas
+        self.paginas_nuevas = []        # (página, hora) abiertas por la web, pendientes de revisar
+        self.propias = set()
+        self.avisos_formulario = set()
+        self.aviso_seguridad = ""
+        self.sitio_ref = sitio(enlace)   # web del vídeo (tras las redirecciones del servidor)
+        self.url_buena = enlace          # última dirección de esa web en la pestaña principal
+        self.navegaciones = []           # (pestaña, url) de la pestaña principal, por revisar
+        self.desvios = []                # horas de los desvíos revertidos
+        self.redirecciones = {}          # sitio -> redirecciones forzadas bloqueadas
+        self.cargando = True             # durante la carga inicial se aceptan sus redirecciones
         self.bloqueo = threading.Lock()
         self.respuestas = []
         self.manifiestos = {}       # url -> info
@@ -399,11 +474,46 @@ class Captura:
 
     # ---------------------------------------------------------------- eventos de la sonda
     def evento(self, origen, tipo, datos):
+        if not self._valido(tipo, datos):
+            if not getattr(self, "_falso_avisado", False):
+                self._falso_avisado = True
+                self.log("⚠ La página envió datos falsos al programa; se ignoran.")
+            return
         try:
             with self.bloqueo:
                 getattr(self, "_ev_" + tipo, lambda *_: None)(origen, datos)
         except Exception as e:  # noqa: BLE001 - un evento raro no debe parar la captura
             self.log(f"Detalle técnico (sonda): {e!r}")
+
+    @staticmethod
+    def _valido(tipo, d):
+        """Comprueba la forma de lo que llega por el canal de la sonda (la página puede imitarlo)."""
+        if not isinstance(d, dict) or tipo not in ("mediasource", "buffer", "datos", "drm", "eme", "estado"):
+            return False
+        ids = lambda *v: all(x is None or (isinstance(x, str) and ID_SONDA.match(x)) for x in v)
+        if tipo in ("mediasource", "buffer", "datos", "drm"):
+            if not ids(d.get("ms"), d.get("sb"), d.get("el")):
+                return False
+        if tipo == "buffer":
+            return isinstance(d.get("sb"), str) and isinstance(d.get("mime"), str) and len(d["mime"]) < 200
+        if tipo == "datos":
+            n = d.get("n")
+            return (isinstance(d.get("sb"), str) and isinstance(n, int) and not isinstance(n, bool)
+                    and 0 < n < 10 ** 9 and isinstance(d.get("b64"), str))
+        if tipo == "eme":
+            return isinstance(d.get("sistema"), str) and len(d["sistema"]) < 200
+        if tipo == "estado":
+            elementos, buffers = d.get("elementos"), d.get("buffers")
+            if not (isinstance(elementos, list) and isinstance(buffers, list) and isinstance(d.get("meta"), dict)
+                    and len(elementos) <= MAX_ELEMENTOS and len(buffers) <= MAX_ELEMENTOS):
+                return False
+            if not all(isinstance(e, dict) and ids(e.get("el"), e.get("ms")) and isinstance(e.get("el"), str)
+                       for e in elementos):
+                return False
+            if not all(isinstance(b, dict) and ids(b.get("sb"), b.get("ms")) and isinstance(b.get("sb"), str)
+                       and isinstance(b.get("cargado"), list) and len(b["cargado"]) <= 1000 for b in buffers):
+                return False
+        return True
 
     def _ms(self, ms):
         return self.mediasources.setdefault(ms, {"buffers": {}, "drm": False, "bytes": 0,
@@ -414,14 +524,18 @@ class Captura:
 
     def _ev_buffer(self, origen, d):
         info = self._ms(d["ms"])
-        carpeta = self.carpeta / "memoria" / d["sb"]
+        base = (self.carpeta / "memoria").resolve()
+        carpeta = (base / d["sb"]).resolve()
+        if carpeta.parent != base:  # defensa extra: nunca fuera de la carpeta de la captura
+            return
         carpeta.mkdir(parents=True, exist_ok=True)
         info["buffers"][d["sb"]] = {"mime": d["mime"], "carpeta": carpeta, "cargado": [], "trozos": 0}
 
     def _ev_datos(self, origen, d):
         info = self._ms(d["ms"])
         buf = info["buffers"].get(d["sb"])
-        if info["drm"] or not buf or info["bytes"] > LIMITE_MEMORIA:
+        total = sum(m["bytes"] for m in self.mediasources.values())
+        if info["drm"] or not buf or total > LIMITE_MEMORIA:
             return
         datos = base64.b64decode(d["b64"])
         (buf["carpeta"] / f"{d['n']:010d}.bin").write_bytes(datos)
@@ -462,6 +576,8 @@ class Captura:
             valor = segundos_iso(texto)
             if valor and valor not in self.meta_duraciones:
                 self.meta_duraciones.append(valor)
+        if d.get("sensibles"):
+            self._formulario_sensible(d["url"], d["sensibles"])
         anuncio = d.get("anuncio") or self.anuncio_arriba
         if anuncio:
             self.ultimo_anuncio = time.time()
@@ -500,6 +616,169 @@ class Captura:
             elif e["video"] and e["area"] and e["area"] >= 0.8 * mayor:
                 el["veces_principal"] = el.get("veces_principal", 0) + 1
 
+    # ---------------------------------------------------------------- protección
+    def _formulario_sensible(self, url, tipos):
+        host = urlsplit(url).hostname or url
+        clave = (host, tuple(tipos))
+        if clave in self.avisos_formulario:
+            return
+        self.avisos_formulario.add(clave)
+        texto = (f"⚠ La página {host} pide {' y '.join(tipos)}. El programa nunca necesita esos datos: "
+                 "escríbelos solo si es la web auténtica y quieres iniciar sesión en ella.")
+        if sitio(host) != self.sitio_ref:
+            texto += f" ¡Ojo! No es la web que abriste ({self.sitio_ref})."
+        self.aviso_seguridad = texto
+        self.log(texto)
+
+    def _filtrar(self, route):
+        """Todas las peticiones del navegador de captura pasan por aquí (con la protección activa):
+        se cortan las de publicidad conocida y se impide que la pestaña del vídeo sea llevada a
+        otro sitio (redirecciones forzadas de publicidad o phishing)."""
+        if not self.proteger:
+            route.continue_()
+            return
+        peticion = route.request
+        if PATRON_BLOQUEO.match(peticion.url):
+            self._bloquear(route)
+            return
+        if not self.cargando and peticion.is_navigation_request() and peticion.redirected_from is None \
+                and peticion.url.startswith("http") and sitio(peticion.url) != self.sitio_ref:
+            try:
+                marco = peticion.frame
+                principal = marco.parent_frame is None and marco.page in self.propias
+            except Exception:  # noqa: BLE001 - petición sin marco (service worker)
+                principal = False
+            if principal:
+                destino = sitio(peticion.url)
+                self.redirecciones[destino] = self.redirecciones.get(destino, 0) + 1
+                if self.redirecciones[destino] == 1:
+                    self.log(f"⚠ La web intentó llevarte a otro sitio ({destino}): bloqueado. Si era un "
+                             "enlace tuyo, desactiva el bloqueo para seguirlo.")
+                # 204: el navegador cancela la navegación y la página del vídeo sigue intacta.
+                route.fulfill(status=204, body="")
+                return
+        route.continue_()
+
+    def _bloquear(self, route):
+        host = sitio(route.request.url)
+        self.bloqueados[host] = self.bloqueados.get(host, 0) + 1
+        if self.bloqueados[host] == 1:
+            self.log(f"Publicidad bloqueada: {host}")
+        route.abort("blockedbyclient")
+
+    def _dialogo(self, dialogo):
+        if dialogo.type != "beforeunload":
+            self.log(f"Aviso de la página descartado: «{dialogo.message[:100]}»")
+        try:
+            dialogo.dismiss()
+        except Exception:  # noqa: BLE001 - la página ya se cerró
+            pass
+
+    def _descarga(self, descarga):
+        self.log(f"La página intentó descargar «{descarga.suggested_filename}»: bloqueado. "
+                 "Para guardar vídeos usa siempre este programa, no los botones de la web.")
+        try:
+            descarga.cancel()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _pagina(self, pagina):
+        pagina.on("dialog", self._dialogo)
+        pagina.on("download", self._descarga)
+        pagina.on("framenavigated",
+                  lambda marco: marco.parent_frame is None and self.navegaciones.append((marco.page, marco.url)))
+        if pagina not in self.propias:
+            self.paginas_nuevas.append((pagina, time.time()))
+
+    def revisar_ventanas(self):
+        """Cierra las ventanas emergentes que abre la web hacia otros sitios o hacia publicidad."""
+        pendientes, self.paginas_nuevas = self.paginas_nuevas, []
+        for pagina, hora in pendientes:
+            if pagina.is_closed() or not self.proteger or pagina in self.propias \
+                    or re.match(r"(edge|chrome)://", pagina.url):
+                continue
+            url = pagina.url
+            if not url.startswith("http"):
+                # En blanco o interna (p. ej. la de una descarga cancelada): es inofensiva y cerrarla
+                # puede bloquear el navegador. Se sigue vigilando por si luego carga otra web.
+                if time.time() - hora < 120:
+                    self.paginas_nuevas.append((pagina, hora))
+                continue
+            destino = sitio(url)
+            if destino == self.sitio_ref and not PATRON_BLOQUEO.match(url):
+                continue  # misma web (p. ej. su propio inicio de sesión)
+            self.log(f"Ventana emergente cerrada: {destino} "
+                     "(si la necesitas para iniciar sesión, desactiva la protección).")
+            try:
+                pagina.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def revisar_navegaciones(self):
+        """Si la web manda la pestaña del vídeo a otro sitio (redirección forzada de publicidad
+        o de phishing), se devuelve al vídeo."""
+        pendientes, self.navegaciones = self.navegaciones, []
+        for pagina, url in pendientes:
+            if pagina.is_closed() or pagina not in self.propias or not url.startswith("http"):
+                continue
+            destino = sitio(url)
+            if destino == self.sitio_ref:
+                self.url_buena = url
+                continue
+            if not self.proteger:
+                continue
+            ahora = time.time()
+            self.desvios = [h for h in self.desvios if ahora - h < 60] + [ahora]
+            if len(self.desvios) > 5:
+                if len(self.desvios) == 6:
+                    self.log(f"La web insiste en llevarte a {destino}. Si es su inicio de sesión, desactiva "
+                             "el bloqueo un momento; si no, cierra el navegador.")
+                continue
+            self.log(f"⚠ La web intentó llevarte a otro sitio ({destino}): se ha vuelto al vídeo.")
+            try:
+                pagina.goto(self.url_buena, wait_until="commit", timeout=30000)
+            except Exception:  # noqa: BLE001 - se reintenta en la siguiente vuelta si hace falta
+                pass
+
+    def pestana_principal(self, abiertas):
+        """La pestaña del vídeo. Si la web la cerró, se sigue en otra de la misma web o se reabre."""
+        vivas = [p for p in abiertas if p in self.propias]
+        if vivas:
+            return vivas[0]
+        misma = next((p for p in abiertas if p.url.startswith("http") and sitio(p.url) == self.sitio_ref), None)
+        if misma is None:
+            self.log("La web cerró la pestaña del vídeo: se vuelve a abrir.")
+            misma = self.contexto.new_page()
+            self.propias.add(misma)
+            try:
+                misma.goto(self.url_buena, wait_until="commit", timeout=60000)
+            except Exception:  # noqa: BLE001
+                pass
+        else:
+            self.log("La web cerró la pestaña del vídeo y sigue en otra: se observa esa.")
+        self.propias.add(misma)
+        return misma
+
+    def _revision_final(self, pagina):
+        """Antes de cerrar la captura, espera un momento a las ventanas emergentes que aún están
+        cargando (hasta 1 s) y cierra las que hayan ido a otro sitio."""
+        limite = time.time() + 1.0
+        while self.proteger and time.time() < limite and any(
+                not p.is_closed() and p.url in ("", "about:blank") for p, _ in self.paginas_nuevas):
+            pagina.wait_for_timeout(100)
+        self.revisar_ventanas()
+
+    def cambiar_proteccion(self, activa):
+        self.proteger = activa
+        self.log("Protección activada." if activa else
+                 "Bloqueo de publicidad desactivado: la web puede abrir ventanas y mostrar anuncios. "
+                 "Las descargas de archivos y los avisos se siguen bloqueando. Se recarga la página.")
+        for pagina in list(self.contexto.pages):
+            try:
+                pagina.reload(wait_until="domcontentloaded", timeout=30000)
+            except Exception:  # noqa: BLE001
+                pass
+
     # ---------------------------------------------------------------- red
     def procesar_red(self, contexto):
         with self.bloqueo:
@@ -508,6 +787,8 @@ class Captura:
             try:
                 self._respuesta(contexto, r)
             except Exception as e:  # noqa: BLE001
+                if type(e).__name__ == "TargetClosedError":
+                    continue  # la página ya no existe: nada que analizar
                 self.log(f"Detalle técnico (red): {type(e).__name__}: {str(e)[:160]}")
 
     def _respuesta(self, contexto, r):
@@ -721,16 +1002,24 @@ class Captura:
 
     # ---------------------------------------------------------------- navegador
     def abrir(self, pw):
-        argumentos = ["--autoplay-policy=no-user-gesture-required"] if self.automatico else []
+        if self.automatico:
+            argumentos, quitar = ["--autoplay-policy=no-user-gesture-required"], []
+        else:
+            # Sin avisos de permisos ni notificaciones, y con el bloqueo de ventanas emergentes y la
+            # protección contra phishing del navegador activos (Playwright los desactiva por defecto).
+            argumentos = ["--deny-permission-prompts", "--disable-notifications"]
+            quitar = PROTECCIONES_DESACTIVADAS
         errores = []
         for canal in ("msedge", "chrome", None):
             try:
                 if self.automatico or not self.perfil:
-                    navegador = pw.chromium.launch(channel=canal, headless=self.automatico, args=argumentos)
-                    return navegador, navegador.new_context(no_viewport=not self.automatico)
+                    navegador = pw.chromium.launch(channel=canal, headless=self.automatico, args=argumentos,
+                                                   ignore_default_args=quitar)
+                    return navegador, navegador.new_context(no_viewport=not self.automatico, accept_downloads=True)
                 Path(self.perfil).mkdir(parents=True, exist_ok=True)
                 contexto = pw.chromium.launch_persistent_context(
-                    str(self.perfil), channel=canal, headless=False, no_viewport=True, args=argumentos)
+                    str(self.perfil), channel=canal, headless=False, no_viewport=True, args=argumentos,
+                    ignore_default_args=quitar, accept_downloads=True)
                 return None, contexto
             except Exception as e:  # noqa: BLE001 - se prueba el siguiente navegador
                 errores.append(f"{canal or 'chromium'}: {str(e).splitlines()[0][:150]}")
@@ -752,13 +1041,25 @@ class Captura:
                 contexto.add_init_script(path=str(SONDA))
                 contexto.expose_binding("__dvEvento", self.evento)
                 contexto.on("response", lambda r: self.respuestas.append(r))
+                self.contexto = contexto
+                contexto.route("**/*", self._filtrar)
+                for existente in contexto.pages:
+                    self.propias.add(existente)
+                    self._pagina(existente)
+                contexto.on("page", self._pagina)
                 pagina = contexto.pages[0] if contexto.pages else contexto.new_page()
+                self.propias.add(pagina)
                 self.estado("Abriendo la página en el navegador...")
                 try:
-                    pagina.goto(self.enlace, wait_until="domcontentloaded", timeout=60000)
+                    # Solo se espera a que empiece a llegar la página: el resto lo cuenta la sonda
+                    # (esperar a la carga completa se puede quedar colgado si la web fuerza desvíos).
+                    respuesta = pagina.goto(self.enlace, wait_until="commit", timeout=60000)
+                    if respuesta is not None:  # dirección final tras las redirecciones del servidor
+                        self.url_buena, self.sitio_ref = respuesta.url, sitio(respuesta.url)
+                        self.agente = respuesta.request.headers.get("user-agent", "")
                 except Exception as e:  # noqa: BLE001 - la página puede seguir cargando
                     self.log(f"La página tardó en cargar ({type(e).__name__}); se sigue observando.")
-                self.agente = pagina.evaluate("navigator.userAgent")
+                self.cargando = False
                 if not self.automatico:
                     self.log("Reproduce el vídeo en la ventana del navegador; aquí verás lo que se detecta.")
                 inicio = time.time()
@@ -768,11 +1069,18 @@ class Captura:
                     abiertas = [p for p in contexto.pages if not p.is_closed()] if not cerrado.is_set() else []
                     if not abiertas:
                         raise RuntimeError("Se cerró el navegador antes de elegir el vídeo.")
-                    abiertas[-1].wait_for_timeout(300)
+                    principal = self.pestana_principal(abiertas)
+                    try:
+                        principal.wait_for_timeout(200)
+                    except Exception:  # noqa: BLE001 - la web cerró la pestaña: se mira en la vuelta siguiente
+                        continue
+                    self.revisar_navegaciones()
+                    self.revisar_ventanas()
                     self.procesar_red(contexto)
                     opciones = self.opciones()
                     elegido = self.decidir(opciones, inicio)
                     if elegido:
+                        self._revision_final(principal)
                         return self.plan(contexto, elegido)
             finally:
                 try:
@@ -785,11 +1093,12 @@ class Captura:
     def _notificar(self, opciones, principal, ambigua, nota):
         vista = [{k: o[k] for k in ("id", "tipo", "url", "duracion", "ancho", "alto", "puntos",
                                     "motivos", "estado", "memoria", "completo")} for o in opciones]
-        clave = repr((vista, principal and principal["id"], nota))
+        clave = repr((vista, principal and principal["id"], nota, self.aviso_seguridad, sum(self.bloqueados.values())))
         if clave != self.notificado:
             self.notificado = clave
             self.avisar("flujos", {"opciones": vista, "principal": principal and principal["id"],
-                                   "ambigua": ambigua, "nota": nota})
+                                   "ambigua": ambigua, "nota": nota, "seguridad": self.aviso_seguridad,
+                                   "bloqueados": sum(self.bloqueados.values())})
 
     def decidir(self, opciones, inicio):
         principal, ambigua = self.principal(opciones)
@@ -839,6 +1148,8 @@ class Captura:
                 return None
             if orden == "acelerar":
                 self._acelerar(opciones)
+            elif orden == "proteccion":
+                self.cambiar_proteccion(dato)
             elif orden == "elegir":
                 elegido = next((o for o in opciones if o["id"] == dato), None)
                 if elegido is None:
@@ -886,7 +1197,9 @@ class Captura:
                                      str(int(c["expires"])) if c.get("expires", -1) > 0 else "0",
                                      c["name"], c["value"]]))
         archivo_cookies.write_text("\n".join(lineas) + "\n", encoding="utf-8")
-        cabeceras = {"User-Agent": self.agente, "Referer": self.pagina_url}
+        cabeceras = {"Referer": self.url_buena}
+        if self.agente:
+            cabeceras["User-Agent"] = self.agente
         cabeceras.update((opcion["manifiesto"] or {}).get("cabeceras") or {})
         info_ms = self.mediasources.get(opcion["ms"]) or {}
         el = self.elementos.get(opcion["el"]) or {}
@@ -936,6 +1249,16 @@ class ServidorLocal:
         from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
         class Manejador(SimpleHTTPRequestHandler):
+            def do_GET(self):
+                # Solo las listas que escribe el programa; nunca cookies.txt ni otros archivos.
+                if not re.fullmatch(r"/[\w-]+\.(m3u8|mpd)", self.path):
+                    self.send_error(404)
+                    return
+                super().do_GET()
+
+            def do_HEAD(self):
+                self.send_error(404)
+
             def log_message(self, *args):
                 pass
 
@@ -954,12 +1277,36 @@ class ServidorLocal:
         self.servidor.server_close()
 
 
+def urls_de_manifiesto(m):
+    """Todas las direcciones a las que mandaría descargar un manifiesto ya analizado."""
+    urls = []
+    if m.get("tipo") == "hls":
+        for lista in (m.get("media"), m.get("media_audio")):
+            for s in (lista or {}).get("segmentos", []):
+                urls.append(s["uri"])
+                for linea in (s["mapa"], s["clave"]):
+                    urls += re.findall(r'URI="([^"]+)"', linea or "")
+        maestra = m.get("maestra") or {}
+        urls += [v["uri"] for v in maestra.get("variantes", [])] + [a["uri"] for a in maestra.get("audios", [])]
+    elif m.get("tipo") == "dash":
+        for p in m["dash"]["periodos"]:
+            urls.append(p["base"])
+            for e in p["nodo"].iter():
+                if _local(e.tag) == "BaseURL" and e.text:
+                    urls.append(urljoin(p["base"], e.text.strip()))
+                for atributo in ("media", "initialization", "sourceURL"):
+                    if e.get(atributo):
+                        urls.append(urljoin(p["base"], re.sub(r"\$[^$]*\$", "0", e.get(atributo))))
+    return urls
+
+
 def descargar_hls_local(plan, carpeta, ffmpeg):
     """Descarga desde las listas que recibió la página, sin los segmentos de anuncio."""
     m = plan["opcion"]["manifiesto"]
     media, audio = m.get("media"), m.get("media_audio")
     if not media:
         raise RuntimeError("No se pudo leer la lista de segmentos del vídeo.")
+    comprobar_destinos(urls_de_manifiesto(m), m["url"])
     tramos = tramos_sin_anuncio(media["segmentos"])
     if not tramos:
         raise RuntimeError("El manifiesto solo contiene anuncios.")
@@ -996,6 +1343,7 @@ def _tramo_hls(plan, m, audio, tramo, i, carpeta, ffmpeg, local):
 
 def descargar_dash_local(plan, carpeta, ffmpeg):
     m = plan["opcion"]["manifiesto"]
+    comprobar_destinos(urls_de_manifiesto(m), m["url"])
     periodos = [p for p in m["dash"]["periodos"] if not p["anuncio"]]
     if not periodos:
         raise RuntimeError("El manifiesto solo contiene anuncios.")

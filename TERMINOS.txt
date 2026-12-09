@@ -26,9 +26,17 @@ podrás instalarlo y usarlo. Si no estás de acuerdo, no lo instales ni lo uses.
    - NO evita sistemas de pago, suscripciones, inicios de sesión, controles
      de edad ni restricciones geográficas. Solo puede guardar lo que tu
      navegador ya puede reproducir con tu propio acceso.
-   - NO bloquea ni altera los anuncios ni el funcionamiento de ninguna web:
-     la web se reproduce tal cual. Solo distingue qué parte es el vídeo
-     elegido para no mezclar otros vídeos en el archivo guardado.
+   - NO altera el contenido de la web ni el vídeo: solo distingue qué parte
+     es el vídeo elegido para no mezclar otros vídeos (como anuncios) en el
+     archivo guardado.
+   - PROTECCIÓN EN EL NAVEGADOR: en la ventana de navegador que abre el
+     programa, y solo en ella, se bloquean siempre las descargas automáticas
+     de archivos y los avisos de la página, y por defecto también las
+     ventanas emergentes y la publicidad de servidores publicitarios
+     conocidos (como hace un bloqueador de anuncios), para protegerte de
+     engaños y programas maliciosos. Puedes desactivar el bloqueo de
+     publicidad. Algunas webs no permiten los bloqueadores en sus
+     condiciones: respétalas. Tu navegador habitual no se modifica.
    - NO busca, recomienda ni promueve contenidos o plataformas concretos.
 
 4. USO PERMITIDO
@@ -71,7 +79,9 @@ podrás instalarlo y usarlo. Si no estás de acuerdo, no lo instales ni lo uses.
    uso que se haga del programa, de los contenidos descargados ni de daños
    directos o indirectos, pérdidas de datos o fallos derivados de instalarlo
    o usarlo, ni de que una web cambie y el programa deje de funcionar o
-   clasifique mal un vídeo. La información de estos textos no es
+   clasifique mal un vídeo. La protección del navegador reduce riesgos pero
+   no detecta todas las páginas fraudulentas ni todos los anuncios: no
+   introduzcas contraseñas ni datos de pago en webs que no conozcas. La información de estos textos no es
    asesoramiento jurídico. Nada de lo anterior limita la responsabilidad que
    no pueda excluirse según la ley.
 

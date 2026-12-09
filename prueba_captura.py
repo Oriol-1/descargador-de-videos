@@ -8,6 +8,10 @@ Casos:
   token    lista maestra HLS de un solo uso (la segunda petición da 403)
   drm      MediaSource + EME (ClearKey) con fMP4 cifrado CENC: no debe descargarse nada
   drmdash  manifiesto DASH con ContentProtection: no debe descargarse nada
+  ataque   página maliciosa: intenta escribir archivos fuera de la carpeta usando el canal de la
+           sonda, sirve un MP4 con una carga oculta al final y un título que disfraza la extensión
+  proteccion  página trampa: red de anuncios emergentes, ventana emergente a otro sitio, alerta
+           falsa, descarga automática de un .exe y campo de contraseña; todo se bloquea o avisa
 
 Uso: python prueba_captura.py [caso ...]
 """
@@ -116,6 +120,35 @@ const v = document.getElementById('v'), tipo = 'video/mp4; codecs="avc1.42C01E"'
 </script>""".replace("CLAVE", CLAVE).replace("KID", KID)
 
 
+PAGINA_TRAMPA = """<meta charset="utf-8"><title>Obra con trampas</title>
+<script src="http://ads.popads.net/pop.js"></script>
+<form><input type="password" name="clave" placeholder="Contraseña"></form>
+<video id="v" muted autoplay src="media/obra.mp4"></video>
+<script>
+window.open('http://localhost:' + location.port + '/media/emergente.mp4');
+alert('¡Tu PC está infectado! Llama a este número');
+const a = document.createElement('a');
+a.href = 'cfg/codec.exe'; a.download = 'codec.exe'; document.body.appendChild(a); a.click();
+</script>"""
+
+ESPERADO_TRAMPA = ["Publicidad bloqueada: popads.net", "Aviso de la página descartado", "intentó descargar «codec.exe»", "pide una contraseña"]
+
+
+PAGINA_ATAQUE = """<meta charset="utf-8"><title>Obra\u202e4pm.exe</title>
+<video id="v" muted autoplay src="media/obra_carga.mp4"></video>
+<script>
+const ev = (t, d) => window.__dvEvento(t, d);
+setTimeout(() => {
+  for (const sb of [FUERA, '..\\..\\..\\..\\escapado', '../../../../escapado']) {
+    ev('buffer', {ms: 'msX', sb, mime: 'video/mp4'});
+    ev('datos', {ms: 'msX', sb, n: 1, b64: btoa('MZ virus')});
+  }
+  ev('datos', {ms: 'msX', sb: 'sbabc-1', n: '../../escapado', b64: btoa('MZ virus')});
+}, 600);
+</script>"""
+CARGA = b"MZ-CARGA-MALICIOSA-OCULTA"
+
+
 def preparar(raiz):
     (raiz / "media").mkdir()
     clip(raiz / "media" / "clip1.mp4", "red", 2)
@@ -181,6 +214,12 @@ def preparar(raiz):
     protegido = (protegido[:fin] + '<ContentProtection schemeIdUri="urn:uuid:edef8ba9-79d6-4ace-a3c8-27dcd51d21ed"/>'
                  + protegido[fin:])
     (raiz / "dash" / "obra" / "protegido.mpd").write_text(protegido)
+    (raiz / "cfg" / "codec.exe").write_bytes(b"MZ esto no es un programa")
+    (raiz / "proteccion.html").write_text(PAGINA_TRAMPA, encoding="utf-8")
+    shutil.copyfile(raiz / "media" / "clip1.mp4", raiz / "media" / "emergente.mp4")
+    (raiz / "media" / "obra_carga.mp4").write_bytes((raiz / "media" / "obra.mp4").read_bytes() + CARGA)
+    fuera = raiz.parent / "fuera"
+    (raiz / "ataque.html").write_text(PAGINA_ATAQUE.replace("FUERA", repr(str(fuera))), encoding="utf-8")
     (raiz / "drmdash.html").write_text(PAGINA_FETCH.format(nombre="DRM DASH", src="", manifiesto="dash/obra/protegido.mpd"))
 
 
@@ -235,6 +274,19 @@ def probar(casos):
                 assert not archivos and not restos and "[fin] (False" in informe and "DRM" in informe, informe
                 return f"{nombre}: rechazado por DRM, sin archivos"
             assert len(archivos) == 1 and "[fin] (True" in informe, informe
+            if nombre == "ataque":
+                raiz_temporal = pathlib.Path(temporal)
+                escapes = [p for p in raiz_temporal.rglob("*escapado*")] + list((raiz_temporal / "fuera").glob("*"))
+                assert not escapes, f"la página escribió fuera de su carpeta: {escapes}"
+                assert CARGA not in archivos[0].read_bytes(), "la carga oculta sigue en el vídeo"
+                assert "\u202e" not in archivos[0].name and archivos[0].suffix == ".mp4", archivos[0].name
+            if nombre == "proteccion":
+                faltan = [e for e in ESPERADO_TRAMPA if e not in informe]
+                assert not faltan and not list(destino.rglob("*.exe")), f"sin bloquear: {faltan}\n{informe}"
+                # La ventana emergente debe cerrarse en cuanto carga otra web (si la captura acaba
+                # antes de que llegue a cargarla, se cierra con el navegador sin haber cargado nada).
+                assert ("Ventana emergente cerrada: localhost" in informe
+                        or not peticiones.get("/media/emergente.mp4")), f"ventana emergente abierta\n{informe}"
             c, d = color(archivos[0]), duracion(archivos[0])
             assert c == "azul" and abs(d - 4) < 0.6, f"{nombre}: color {c}, {d:.2f} s\n{informe}"
             return f"{nombre}: azul, {d:.2f} s ({archivos[0].name})"
@@ -261,4 +313,5 @@ def probar(casos):
 
 
 if __name__ == "__main__":
-    probar(sys.argv[1:] or ["mse", "hls", "vast", "dash", "token", "drm", "drmdash"])
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    probar(sys.argv[1:] or ["mse", "hls", "vast", "dash", "token", "drm", "drmdash", "proteccion", "ataque"])

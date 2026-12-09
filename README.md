@@ -17,7 +17,8 @@ Si la web no es compatible con el motor de descarga (o marcas **«Detectar el v�
 - **Distingue los anuncios** (VAST, servidores y rutas publicitarias, interfaz de anuncio en pantalla, marcas CUE/SCTE-35 en el manifiesto, periodos de anuncio en DASH) para guardar solo el vídeo elegido.
 - Si nada más sirve, une lo que el reproductor cargó en memoria: deja que el vídeo se reproduzca entero (hay un botón para acelerarlo).
 - El contenido protegido con **DRM** se detecta y **no se descarga**: el programa no elude protecciones anticopia, sistemas de pago, inicios de sesión ni restricciones de acceso.
-- No bloquea los anuncios en la web (se reproduce tal cual): solo evita mezclar otros vídeos en el archivo guardado.
+- **Seguridad frente a webs maliciosas:** el vídeo final se reconstruye siempre con ffmpeg (solo una pista de vídeo y otra de audio, sin metadatos, adjuntos ni datos añadidos), los nombres de archivo no pueden disfrazar la extensión, la página no puede escribir fuera de la carpeta del programa y un manifiesto de internet no puede hacer que se descargue desde tu equipo o tu red local.
+- **Protección en el navegador de captura:** bloquea siempre las descargas automáticas de archivos y los avisos falsos de la página, y por defecto también las ventanas emergentes y la publicidad de servidores publicitarios conocidos (se puede desactivar). Avisa si una página pide contraseña o datos de tarjeta, y mantiene activas las protecciones contra phishing del navegador.
 
 El navegador usa su propio perfil (en `%LOCALAPPDATA%\DescargadorVideos\navegador`), así que puedes iniciar sesión donde haga falta; las cookies solo se usan durante la descarga y no se guardan junto al vídeo.
 
@@ -28,6 +29,8 @@ El navegador usa su propio perfil (en `%LOCALAPPDATA%\DescargadorVideos\navegado
 **[⬇ Descargar el instalador para Windows](https://github.com/Oriol-1/descargador-de-videos/releases/latest/download/Instalar-Descargador-de-videos.exe)**
 · [Versión portable (.zip)](https://github.com/Oriol-1/descargador-de-videos/releases/latest/download/Descargador-de-videos-portable.zip)
 · [Página web](https://oriol-1.github.io/descargador-de-videos/)
+
+Descárgalo **solo desde aquí**. Cada versión publica la huella SHA-256 de sus archivos: para comprobar que no han sido manipulados, ejecuta `certutil -hashfile Instalar-Descargador-de-videos.exe SHA256` y compara el resultado con la tabla de la versión.
 
 ### ⚠️ Importante al instalar: la pantalla azul de Windows es normal
 

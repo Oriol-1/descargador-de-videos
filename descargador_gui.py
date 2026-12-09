@@ -47,7 +47,7 @@ EXTRA = DATOS / "ytdlp"  # yt-dlp actualizado (tiene prioridad sobre el incluido
 CONFIG = DATOS / "config.json"
 SIN_VENTANA = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 URL_LEGAL = "https://oriol-1.github.io/descargador-de-videos/legal/"
-TERMINOS_VERSION = "2026-12-09.2"  # cambiarla obliga a volver a aceptar los términos
+TERMINOS_VERSION = "2026-12-09.3"  # cambiarla obliga a volver a aceptar los términos
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -208,9 +208,20 @@ class Cancelado(Exception):
     pass
 
 
+RESERVADOS = {"con", "prn", "aux", "nul", *(f"com{i}" for i in range(10)), *(f"lpt{i}" for i in range(10))}
+
+
 def limpiar_nombre(texto, largo=80):
-    texto = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", texto or "").strip(" .")
-    return texto[:largo].rstrip(" .") or "video"
+    # Fuera los caracteres invisibles de formato (p. ej. U+202E, que invierte el texto y sirve
+    # para disfrazar «vídeo‮4pm.exe») y los que Windows no admite en nombres de archivo.
+    import unicodedata
+
+    texto = "".join(c for c in (texto or "") if unicodedata.category(c) not in ("Cf", "Cc", "Co", "Cs"))
+    texto = re.sub(r'[<>:"/\\|?*]', "", texto).strip(" .")
+    texto = texto[:largo].rstrip(" .")
+    if texto.split(".")[0].casefold() in RESERVADOS:
+        texto = "_" + texto
+    return texto or "video"
 
 
 def ruta_libre(carpeta, nombre):
@@ -445,12 +456,22 @@ class Trabajo:
         destino = ruta_libre(self.carpeta, limpiar_nombre(info["title"]))
         self.tramo = (90, 100)
         if info["h264_aac"]:
-            shutil.move(info["archivo"], destino)
+            # Se reconstruye siempre el archivo: solo una pista de vídeo y una de audio, sin
+            # metadatos, adjuntos ni datos añadidos al final (donde podría esconderse otra cosa).
+            self.estado("Preparando el archivo final...")
+            self.ffmpeg(
+                ["-i", info["archivo"], "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy",
+                 "-map_metadata", "-1", "-map_chapters", "-1", "-dn", "-sn",
+                 "-movflags", "+faststart", str(destino)],
+                info["duracion"],
+            )
+            Path(info["archivo"]).unlink(missing_ok=True)
         else:
             self.estado("Convirtiendo a MP4 compatible (H.264)...")
             self.log("El vídeo no está en H.264; se convierte para máxima compatibilidad.")
             self.ffmpeg(
-                ["-i", info["archivo"], "-c:v", "libx264", "-preset", "fast", "-crf", "20",
+                ["-i", info["archivo"], "-map", "0:v:0", "-map", "0:a:0?", "-map_metadata", "-1",
+                 "-map_chapters", "-1", "-dn", "-sn", "-c:v", "libx264", "-preset", "fast", "-crf", "20",
                  "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k",
                  "-movflags", "+faststart", str(destino)],
                 info["duracion"],
@@ -485,7 +506,8 @@ class Trabajo:
             ]
             lista.write_text("\n".join(lineas), encoding="utf-8")
             self.ffmpeg(
-                ["-f", "concat", "-safe", "0", "-i", str(lista), "-c", "copy",
+                ["-f", "concat", "-safe", "0", "-i", str(lista), "-map", "0:v:0", "-map", "0:a:0?",
+                 "-c", "copy", "-map_metadata", "-1", "-map_chapters", "-1", "-dn", "-sn",
                  "-movflags", "+faststart", str(destino)],
                 v1["duracion"] + v2["duracion"],
             )
@@ -662,6 +684,12 @@ class Trabajo:
         manifiesto = opcion["manifiesto"] or {}
         self.log(f"{prefijo}{titulo}")
 
+        # Una web de internet no puede hacer que el programa descargue de este equipo o de la red local.
+        origen = plan["cabeceras"].get("Referer") or opcion["url"] or ""
+        if opcion["url"]:
+            cn.comprobar_destinos([opcion["url"]], origen)
+        if manifiesto:
+            cn.comprobar_destinos(cn.urls_de_manifiesto(manifiesto), manifiesto["url"])
         if opcion["url"] and not manifiesto.get("anuncio_seg"):
             try:
                 info = self.descargar(opcion["url"], temp, base, prefijo, directo=plan)
@@ -753,6 +781,7 @@ class Trabajo:
         self.ffmpeg(
             entradas + [
                 "-filter_complex", ";".join(filtros), "-map", "[v]", "-map", "[a]",
+                "-map_metadata", "-1", "-map_chapters", "-1",
                 "-c:v", "libx264", "-preset", "fast", "-crf", "20",
                 "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(destino),
             ],
@@ -1308,7 +1337,7 @@ class VentanaCaptura(tk.Toplevel):
         self.principal = None
         self.title("Vídeos detectados en el navegador")
         self.transient(app)
-        self.geometry("760x340")
+        self.geometry("760x400")
         marco = ttk.Frame(self, padding=12)
         marco.pack(fill="both", expand=True)
         ttk.Label(marco, wraplength=720, justify="left", text=(
@@ -1326,8 +1355,16 @@ class VentanaCaptura(tk.Toplevel):
             self.tabla.column(col, width=ancho, stretch=col == "señales")
         self.tabla.pack(fill="both", expand=True, pady=8)
         self.tabla.bind("<<TreeviewSelect>>", lambda _: self.revisar_boton())
+        self.seguridad = ttk.Label(marco, style="Fallo.TLabel", wraplength=720, justify="left")
+        self.seguridad.pack(anchor="w")
         self.nota = ttk.Label(marco, style="Nota.TLabel", wraplength=720)
         self.nota.pack(anchor="w")
+        self.proteger = tk.BooleanVar(value=True)
+        ttk.Checkbutton(
+            marco, variable=self.proteger,
+            text="Bloquear publicidad y ventanas emergentes (las descargas de archivos y los avisos "
+                 "de la web se bloquean siempre)",
+            command=lambda: trabajo.ordenes.put(("proteccion", self.proteger.get()))).pack(anchor="w", pady=(6, 0))
         botones = ttk.Frame(marco)
         botones.pack(fill="x", pady=(8, 0))
         self.boton = ttk.Button(botones, text="Descargar el seleccionado", style="Grande.TButton",
@@ -1362,7 +1399,10 @@ class VentanaCaptura(tk.Toplevel):
             nota = ("Hay varios vídeos posibles: elige tú el correcto. " + nota).strip()
         elif not dato["opciones"]:
             nota = "Todavía no se ha detectado ningún vídeo. Pulsa ▶ en la página."
+        if dato.get("bloqueados"):
+            nota = (nota + f"  ·  {dato['bloqueados']} peticiones de publicidad bloqueadas.").strip(" ·")
         self.nota.configure(text=nota)
+        self.seguridad.configure(text=dato.get("seguridad") or "")
         self.revisar_boton()
 
     @staticmethod

@@ -10,6 +10,7 @@ La página web enlaza a .../releases/latest/download/..., así que siempre
 ofrece la última versión publicada sin tener que tocarla.
 """
 
+import hashlib
 import shutil
 import subprocess
 import sys
@@ -37,10 +38,12 @@ NOTAS = f"""## Descargador de vídeos {VERSION}
 - **Descargador-de-videos-portable.zip**: versión sin instalar; descomprime y abre `Descargador de videos.exe`.
 
 ### Novedades
-- **Detección en el navegador** para webs que el motor no reconoce: abre Edge o Chrome y detecta el vídeo que reproduces (enlace directo, HLS, DASH o lo que carga el reproductor).
-- **Distingue los anuncios** (VAST, servidores publicitarios, interfaz de anuncio, marcas SCTE-35/CUE y periodos de anuncio) para guardar solo el vídeo elegido.
-- El contenido con **DRM** se detecta y no se descarga: el programa no elude protecciones, pagos ni restricciones de acceso.
-- Términos de uso actualizados (diseño responsable, responsabilidad e indemnidad): se piden aceptar de nuevo.
+- **Protección en el navegador de captura:** bloquea las descargas automáticas de archivos y los avisos falsos de la página, y por defecto las ventanas emergentes y la publicidad de servidores publicitarios conocidos (se puede desactivar).
+- **La web no puede secuestrar la pestaña del vídeo:** si intenta llevarte a otro sitio (publicidad, páginas falsas), se bloquea y te avisa.
+- **Aviso de phishing:** si una página pide una contraseña o datos de tarjeta, el programa avisa, y más aún si no es la web que abriste.
+- Se mantienen activas las protecciones del navegador contra phishing y ventanas emergentes.
+- **Seguridad frente a webs maliciosas:** el archivo final se reconstruye siempre (solo vídeo y audio, sin datos añadidos), los nombres no pueden disfrazar la extensión, la web no puede escribir archivos fuera de la carpeta del programa ni hacer que se descargue desde tu red local.
+- Términos de uso actualizados: se piden aceptar de nuevo.
 
 Si Windows muestra «Windows protegió su PC», pulsa **Más información → Ejecutar de todas formas** (el programa no está firmado digitalmente).
 """
@@ -50,6 +53,18 @@ def main():
     faltan = [str(p) for p in ARCHIVOS if not p.exists()]
     if faltan:
         sys.exit("Faltan archivos, ejecuta antes construir.py:\n  " + "\n  ".join(faltan))
+    huellas = "\n".join(f"| `{nombre}` | `{hashlib.sha256(origen.read_bytes()).hexdigest()}` |"
+                         for origen, nombre in ARCHIVOS.items())
+    notas = NOTAS + f"""
+### Comprueba que tu descarga es auténtica
+Solo descarga el programa desde esta página. Para comprobar que el archivo no ha sido manipulado,
+abre una terminal en la carpeta de la descarga y ejecuta `certutil -hashfile NOMBRE_DEL_ARCHIVO SHA256`:
+el resultado debe coincidir con esta tabla.
+
+| Archivo | SHA-256 |
+|---|---|
+{huellas}
+"""
     with tempfile.TemporaryDirectory() as tmp:
         subidas = []
         for origen, nombre in ARCHIVOS.items():
@@ -58,7 +73,7 @@ def main():
             subidas.append(str(destino))
         subprocess.run(
             ["gh", "release", "create", f"v{VERSION}", *subidas,
-             "--title", f"Descargador de vídeos {VERSION}", "--notes", NOTAS, "--latest"],
+             "--title", f"Descargador de vídeos {VERSION}", "--notes", notas, "--latest"],
             check=True, cwd=AQUI.parent,
         )
     print(f"Publicada la versión {VERSION}.")
