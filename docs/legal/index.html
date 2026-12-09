@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aviso legal · Descargador de vídeos</title>
   <meta name="description" content="Aviso legal, términos de uso, privacidad y licencias del proyecto sin ánimo de lucro «Descargador de vídeos».">
+  <!-- La web no debe aparecer en buscadores: solo se llega con el enlace directo. -->
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+  <meta name="googlebot" content="noindex, nofollow, noarchive, nosnippet, noimageindex">
+  <meta name="bingbot" content="noindex, nofollow, noarchive, nosnippet">
   <link rel="icon" type="image/png" href="../icono.png">
   <meta name="theme-color" content="#FAF6EF">
   <link rel="stylesheet" href="../fuentes/fuentes.css">
@@ -121,7 +125,14 @@
         <h2>3. Términos de uso</h2>
         <p>Al descargar, instalar o usar el programa, o al usar esta web, aceptas estos términos. Si no estás de acuerdo, no lo descargues ni lo uses.</p>
         <h3>Qué es el programa</h3>
-        <p>Es una interfaz gráfica para Windows que, a partir de un enlace que introduce la propia persona usuaria, guarda en su ordenador un vídeo en formato MP4 o une dos vídeos en un único archivo. Utiliza herramientas de código abierto de terceros (ver <a href="#licencias">Licencias</a>).</p>
+        <p>Es una interfaz gráfica para Windows que, a partir de un enlace que introduce la propia persona usuaria, guarda en su ordenador un vídeo en formato MP4 o une dos vídeos en un único archivo. Si la web no es compatible, puede abrir el navegador de la persona usuaria (Edge o Chrome) para que <strong>ella misma reproduzca el vídeo</strong> y guardar lo que su navegador recibe al reproducirlo. Utiliza herramientas de código abierto de terceros (ver <a href="#licencias">Licencias</a>).</p>
+        <h3>Diseño responsable: lo que el programa no hace</h3>
+        <div class="destacado"><ul>
+          <li><strong>No elude medidas tecnológicas de protección.</strong> Si detecta contenido protegido con DRM o cifrado por la plataforma, <strong>se detiene y no guarda nada</strong>.</li>
+          <li><strong>No evita sistemas de pago, suscripciones, inicios de sesión, controles de edad ni restricciones geográficas.</strong> Solo puede guardar lo que el navegador de la persona usuaria ya puede reproducir con su propio acceso.</li>
+          <li><strong>No bloquea ni altera los anuncios</strong> ni el funcionamiento de ninguna web: la web se reproduce tal cual. Solo distingue qué parte es el vídeo elegido para no mezclar otros vídeos en el archivo guardado.</li>
+          <li>No busca, recomienda ni promueve contenidos o plataformas concretos.</li>
+        </ul></div>
         <h3>Qué no hace el autor</h3>
         <ul>
           <li><strong>No aloja, almacena, indexa, ofrece ni distribuye ningún vídeo</strong> ni contenido de terceros. La web no contiene ni enlaza a contenido protegido.</li>
@@ -142,11 +153,17 @@
         <h3>Usos prohibidos</h3>
         <ul>
           <li>Descargar, reproducir o conservar contenido protegido <strong>sin autorización</strong> de sus titulares cuando la ley no lo permita.</li>
-          <li><strong>Eludir medidas tecnológicas de protección</strong>, sistemas de pago, restricciones de acceso o controles de edad.</li>
+          <li><strong>Eludir o intentar eludir medidas tecnológicas de protección</strong>, sistemas de pago, restricciones de acceso, restricciones geográficas o controles de edad, o modificar el programa con ese fin.</li>
           <li><strong>Distribuir, comunicar públicamente, vender o explotar</strong> de cualquier forma contenido ajeno.</li>
-          <li>Incumplir las condiciones de servicio de los sitios web desde los que se descargue. Ten en cuenta que <strong>muchas plataformas prohíben la descarga</strong> salvo mediante las funciones que ellas mismas ofrecen.</li>
+          <li>Incumplir las condiciones de servicio de los sitios web desde los que se descargue o de las cuentas con las que se inicie sesión. Ten en cuenta que <strong>muchas plataformas prohíben la descarga</strong> salvo mediante las funciones que ellas mismas ofrecen.</li>
         </ul>
         <p>Las excepciones legales, como la copia privada, tienen requisitos estrictos. <strong>Si tienes dudas sobre si puedes descargar un contenido, no lo descargues.</strong></p>
+        <h3>Responsabilidad de la persona usuaria</h3>
+        <ul>
+          <li>Es responsable también de las <strong>cuentas con las que inicie sesión</strong> en el navegador que abre el programa y de lo que haga con los contenidos descargados.</li>
+          <li>En la medida permitida por la ley, se compromete a <strong>mantener indemne al autor</strong> frente a cualquier reclamación, sanción, daño o gasto (incluidos los de defensa legal) que derive del uso que haga del programa en contra de estos términos, de la ley o de derechos de terceros.</li>
+          <li>Las personas <strong>menores de edad</strong> solo pueden usar el programa con permiso y bajo la supervisión de sus padres o tutores, que responden de ese uso.</li>
+        </ul>
       </section>
 
       <section id="responsabilidad">
@@ -157,8 +174,9 @@
           <li>El uso que terceras personas hagan del programa, en especial cualquier uso que infrinja derechos de terceros, la ley o las condiciones de un sitio web.</li>
           <li>Los contenidos descargados, su licitud, exactitud o calidad.</li>
           <li>Daños directos o indirectos, pérdida de datos, fallos del equipo o interrupciones derivados de instalar o usar el programa.</li>
-          <li>Cambios en sitios web de terceros que impidan o alteren el funcionamiento del programa.</li>
+          <li>Cambios en sitios web de terceros que impidan o alteren el funcionamiento del programa, o que hagan que clasifique mal un vídeo.</li>
         </ul>
+        <p>El programa es gratuito y se ofrece <strong>sin ninguna contraprestación</strong>. La información de esta página <strong>no constituye asesoramiento jurídico</strong>.</p>
         <p>Nada de lo anterior limita la responsabilidad que, de forma imperativa, no pueda excluirse según la ley aplicable.</p>
       </section>
 
@@ -180,7 +198,7 @@
         <ul>
           <li><strong>No incluye telemetría</strong> ni envía información sobre su uso al autor.</li>
           <li>Solo se conecta a las direcciones que tú introduces y, para comprobar si hay versiones nuevas del motor de descarga, a <strong>pypi.org</strong> (Python Package Index).</li>
-          <li>Si usas la <strong>detección en el navegador</strong>, el programa abre Edge o Chrome con un <strong>perfil propio</strong> guardado en tu ordenador (en <code>%LOCALAPPDATA%\DescargadorVideos\navegador</code>), con las cookies y sesiones de las webs que visites en él. Ese perfil no se envía a nadie; las cookies solo se usan durante la descarga y se borran al desinstalar el programa. El contenido protegido con DRM no se descarga.</li>
+          <li>Si usas la <strong>detección en el navegador</strong>, el programa abre Edge o Chrome con un <strong>perfil propio</strong> guardado en tu ordenador (en <code>%LOCALAPPDATA%\DescargadorVideos\navegador</code>), con las cookies y sesiones de las webs que visites en él. Ese perfil no se envía a nadie; las cookies solo se usan durante la descarga y se borran al desinstalar el programa.</li>
           <li>Guarda en tu propio ordenador la carpeta de destino elegida, la aceptación de estos términos y un registro de diagnóstico con los mensajes de las descargas, para poder resolver errores (en <code>%LOCALAPPDATA%\DescargadorVideos</code>). Esos datos nunca salen de tu equipo y se borran al desinstalar el programa (en la versión portable puedes borrar esa carpeta a mano).</li>
         </ul>
         <p>Al no tratarse datos personales, no hay responsable del tratamiento al que dirigir solicitudes de acceso, rectificación o supresión. Para cualquier consulta, usa el <a href="#aviso-legal">canal de contacto</a>.</p>
@@ -211,7 +229,7 @@
 
       <section id="ley">
         <h2>10. Ley aplicable y cambios</h2>
-        <p>Estos textos se rigen por la legislación española, sin perjuicio de los derechos que la normativa de consumidores reconozca a cada persona en su lugar de residencia. El autor puede actualizarlos en cualquier momento; la fecha de la última actualización figura al principio de esta página.</p>
+        <p>Estos textos se rigen por la legislación española, sin perjuicio de los derechos que la normativa de consumidores reconozca a cada persona en su lugar de residencia. El autor puede actualizarlos en cualquier momento; la fecha de la última actualización figura al principio de esta página y las versiones nuevas del programa piden aceptarlos de nuevo. Si alguna cláusula se considerara nula o inaplicable, el resto seguirá siendo válido.</p>
       </section>
     </article>
   </div>

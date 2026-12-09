@@ -1,4 +1,4 @@
-"""Descarga videos de YouTube en la maxima calidad disponible.
+"""Descarga videos en la maxima calidad disponible.
 
 Uso:
     python descargar.py                 -> pide el enlace por teclado
@@ -59,7 +59,7 @@ def main():
     interactivo = not enlaces
     while True:
         if interactivo:
-            texto = input("\nPega el enlace de YouTube (Enter vacio para salir): ").strip()
+            texto = input("\nPega el enlace del video (Enter vacio para salir): ").strip()
             if not texto:
                 break
             enlaces = [texto]

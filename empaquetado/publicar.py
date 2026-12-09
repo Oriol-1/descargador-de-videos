@@ -38,8 +38,9 @@ NOTAS = f"""## Descargador de vídeos {VERSION}
 
 ### Novedades
 - **Detección en el navegador** para webs que el motor no reconoce: abre Edge o Chrome y detecta el vídeo que reproduces (enlace directo, HLS, DASH o lo que carga el reproductor).
-- **Distingue los anuncios** (VAST, servidores publicitarios, interfaz de anuncio, marcas SCTE-35/CUE y periodos de anuncio) y los deja fuera, también cuando van insertados en el vídeo.
-- El contenido con **DRM** se detecta y no se descarga.
+- **Distingue los anuncios** (VAST, servidores publicitarios, interfaz de anuncio, marcas SCTE-35/CUE y periodos de anuncio) para guardar solo el vídeo elegido.
+- El contenido con **DRM** se detecta y no se descarga: el programa no elude protecciones, pagos ni restricciones de acceso.
+- Términos de uso actualizados (diseño responsable, responsabilidad e indemnidad): se piden aceptar de nuevo.
 
 Si Windows muestra «Windows protegió su PC», pulsa **Más información → Ejecutar de todas formas** (el programa no está firmado digitalmente).
 """

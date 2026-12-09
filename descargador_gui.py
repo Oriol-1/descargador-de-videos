@@ -47,7 +47,7 @@ EXTRA = DATOS / "ytdlp"  # yt-dlp actualizado (tiene prioridad sobre el incluido
 CONFIG = DATOS / "config.json"
 SIN_VENTANA = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 URL_LEGAL = "https://oriol-1.github.io/descargador-de-videos/legal/"
-TERMINOS_VERSION = "2026-12-09"  # cambiarla obliga a volver a aceptar los términos
+TERMINOS_VERSION = "2026-12-09.2"  # cambiarla obliga a volver a aceptar los términos
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -976,8 +976,11 @@ class App(tk.Tk):
             "   •  contenido de dominio público o con una licencia que lo permita;\n"
             "   •  contenido para el que tengas permiso de su titular.\n\n"
             "No lo uses para descargar contenido protegido sin permiso ni para eludir "
-            "protecciones o restricciones de acceso. Respeta las condiciones de cada web.\n\n"
-            "Eres el único responsable del uso que hagas del programa y de lo que descargues."
+            "protecciones o restricciones de acceso. Respeta las condiciones de cada web "
+            "y de tus cuentas.\n\n"
+            "El programa no elude protecciones: si detecta DRM, se detiene sin guardar nada.\n\n"
+            "Eres el único responsable del uso que hagas del programa y de lo que descargues, "
+            "y te comprometes a mantener indemne al autor por ese uso."
         )
         ttk.Label(marco, text=texto, wraplength=470, justify="left").pack(anchor="w", pady=(10, 8))
         local = DIR_PROGRAMA / "TERMINOS.txt"
@@ -1312,6 +1315,9 @@ class VentanaCaptura(tk.Toplevel):
             "Reproduce el vídeo en la ventana del navegador (inicia sesión o acepta las cookies si "
             "hace falta). Aquí aparece lo que se va cargando: los anuncios y lo protegido con DRM se "
             "marcan y no se eligen.")).pack(anchor="w")
+        ttk.Label(marco, style="Nota.TLabel", wraplength=720, justify="left", text=(
+            "Usa esta función solo con contenido que tengas derecho a descargar y respetando las "
+            "condiciones de la web y de tu cuenta. Eres responsable de lo que descargues.")).pack(anchor="w")
         columnas = ("tipo", "origen", "calidad", "duracion", "señales")
         self.tabla = ttk.Treeview(marco, columns=columnas, show="headings", height=7, selectmode="browse")
         for col, texto, ancho in zip(columnas, ("Tipo", "Origen", "Calidad", "Duración", "Señales"),
