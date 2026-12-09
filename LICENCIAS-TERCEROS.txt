@@ -23,6 +23,13 @@ Deno (deno.exe)
   Licencia: MIT                                    -> licencias/Deno-MIT.txt
   Código fuente: https://github.com/denoland/deno
 
+Playwright para Python 1.58.0 (control de Edge/Chrome en la captura en navegador)
+  Licencia: Apache License 2.0                     -> licencias/Playwright-Apache-2.0.txt
+  Código fuente: https://github.com/microsoft/playwright-python
+  Incluye Node.js y otros componentes en su «driver»; sus licencias
+  (MIT y otras) están en                           -> licencias/Nodejs-driver-Playwright.txt
+  El programa usa el Edge o Chrome ya instalado en el equipo; no incluye ningún navegador.
+
 Python, incluida la biblioteca estándar y Tkinter
   Licencia: Python Software Foundation License     -> licencias/Python-PSF.txt
   Código fuente: https://www.python.org/downloads/source/

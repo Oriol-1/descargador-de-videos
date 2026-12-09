@@ -25,7 +25,7 @@ NOMBRE = "Descargador de videos"
 BIN = AQUI / "bin"
 ICONO = AQUI / "icono.ico"
 DIST = AQUI / "dist"
-VERSION = "1.0.3"  # súbela al publicar cambios: el instalador actualiza la versión anterior
+VERSION = "1.1.0"  # súbela al publicar cambios: el instalador actualiza la versión anterior
 INNO = [Path(os.environ.get(v, "")) / "Inno Setup 6" / "ISCC.exe"
         for v in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA")]
 INNO.insert(2, Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Inno Setup 6" / "ISCC.exe")
@@ -43,6 +43,9 @@ Los vídeos se guardan en Descargas\\Descargador de vídeos (se puede cambiar).
 
 Si Windows muestra "Windows protegió su PC", pulsa "Más información" y
 "Ejecutar de todas formas": aparece porque el programa no está firmado.
+
+Si una web no es compatible, el programa abre Edge o Chrome para detectar el
+vídeo que reproduces (separa los anuncios). El contenido con DRM no se descarga.
 
 Si algún día deja de descargar, pulsa "Buscar actualización": las webs cambian
 a menudo y el motor de descarga (yt-dlp) se actualiza para seguir funcionando.
@@ -107,6 +110,7 @@ def main():
         "--name", NOMBRE,
         "--icon", str(ICONO),
         "--add-data", f"{ICONO};.",
+        "--add-data", f"{PROYECTO / 'sonda.js'};.",  # sonda de la captura en navegador
         "--copy-metadata", "yt-dlp",
         "--exclude-module", "imageio_ffmpeg",
         "--distpath", str(DIST),

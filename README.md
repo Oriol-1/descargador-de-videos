@@ -7,6 +7,17 @@ Programa para Windows con interfaz sencilla:
 
 Al terminar avisa con una ventana para reproducir el vídeo o abrir la carpeta.
 
+### Webs que el motor no reconoce: detección en el navegador
+
+Si la web no es compatible con el motor de descarga (o marcas **«Detectar el vídeo en el navegador»**), el programa abre Edge (o Chrome) y observa el vídeo que **tú reproduces**:
+
+- Detecta por dónde entra el vídeo: enlace directo, manifiestos **HLS/DASH** o lo que el reproductor carga en memoria (**MediaSource**).
+- **Distingue los anuncios** (VAST, servidores y rutas publicitarias, interfaz de anuncio en pantalla, marcas CUE/SCTE-35 en el manifiesto, periodos de anuncio en DASH) y los **recorta** si van insertados en el propio vídeo.
+- Si nada más sirve, une lo que el reproductor cargó en memoria: deja que el vídeo se reproduzca entero (hay un botón para acelerarlo).
+- El contenido con **DRM** (Netflix, Disney+, Prime Video…) se detecta y **no se descarga**: el programa no elude protecciones anticopia.
+
+El navegador usa su propio perfil (en `%LOCALAPPDATA%\DescargadorVideos\navegador`), así que puedes iniciar sesión donde haga falta; las cookies solo se usan durante la descarga y no se guardan junto al vídeo.
+
 ![Ventana del programa](docs/captura.png)
 
 ## Descargar
@@ -38,13 +49,17 @@ Windows mostrará **«Windows protegió su PC»** porque el programa no tiene la
 Requisitos: Python 3.12+, y para compilar, [Inno Setup 6](https://jrsoftware.org/isinfo.php).
 
 ```bash
-python -m pip install --upgrade "yt-dlp[default]" imageio-ffmpeg pyinstaller pillow
+python -m pip install --upgrade "yt-dlp[default]" imageio-ffmpeg playwright pyinstaller pillow
 python descargador_gui.py          # ejecutar desde el código
+python prueba_selector.py          # pruebas del selector de vídeo
+python prueba_captura.py           # pruebas de la captura en navegador (necesita Edge o Chrome)
 ```
 
 | Archivo | Para qué sirve |
 |---|---|
 | `descargador_gui.py` | El programa (interfaz + descarga + unión con ffmpeg) |
+| `captura_navegador.py` | Detección en navegador: red, manifiestos, anuncios, DRM y copia de memoria |
+| `sonda.js` | Script que se inyecta en la página para observar `<video>`, MediaSource y EME |
 | `Descargador de videos.bat` | Abre el programa desde el código con doble clic |
 | `empaquetado/construir.py` | Genera el `.exe`, la versión portable y el instalador |
 | `empaquetado/instalador.iss` | Script de Inno Setup del instalador |

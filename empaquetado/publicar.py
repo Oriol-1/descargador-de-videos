@@ -36,6 +36,11 @@ NOTAS = f"""## Descargador de vídeos {VERSION}
 - **Instalar-Descargador-de-videos.exe**: instalador (menú Inicio, escritorio y desinstalación desde Configuración → Aplicaciones). No pide permisos de administrador.
 - **Descargador-de-videos-portable.zip**: versión sin instalar; descomprime y abre `Descargador de videos.exe`.
 
+### Novedades
+- **Detección en el navegador** para webs que el motor no reconoce: abre Edge o Chrome y detecta el vídeo que reproduces (enlace directo, HLS, DASH o lo que carga el reproductor).
+- **Distingue los anuncios** (VAST, servidores publicitarios, interfaz de anuncio, marcas SCTE-35/CUE y periodos de anuncio) y los deja fuera, también cuando van insertados en el vídeo.
+- El contenido con **DRM** se detecta y no se descarga.
+
 Si Windows muestra «Windows protegió su PC», pulsa **Más información → Ejecutar de todas formas** (el programa no está firmado digitalmente).
 """
 

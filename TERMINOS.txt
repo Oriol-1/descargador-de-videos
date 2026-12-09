@@ -1,5 +1,5 @@
 DESCARGADOR DE VÍDEOS - TÉRMINOS DE USO
-Última actualización: 18 de noviembre de 2026
+Última actualización: 9 de diciembre de 2026
 
 Lee estos términos antes de instalar o usar el programa. Si los aceptas,
 podrás instalarlo y usarlo. Si no estás de acuerdo, no lo instales ni lo uses.
@@ -58,6 +58,11 @@ podrás instalarlo y usarlo. Si no estás de acuerdo, no lo instales ni lo uses.
    introduces y a pypi.org para comprobar actualizaciones del motor de
    descarga. Tus ajustes y un registro de diagnóstico de las descargas se
    guardan únicamente en tu ordenador y nunca se envían a nadie.
+   Si usas la detección en el navegador, el programa abre Edge o Chrome con
+   un perfil propio guardado en tu ordenador (con las cookies y sesiones de
+   las webs que visites en él). Ese perfil no se envía a nadie y se borra al
+   desinstalar el programa. El programa no descarga contenido protegido con
+   DRM.
 
 9. LICENCIAS
    El código propio se publica bajo la licencia MIT (archivo LICENSE).

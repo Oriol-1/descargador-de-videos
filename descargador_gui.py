@@ -19,12 +19,18 @@ import sys
 import threading
 import time
 import traceback
+import uuid
+from itertools import islice
+from urllib.parse import unquote, urlsplit, urljoin
+from html.parser import HTMLParser
 import tkinter as tk
 import urllib.request
 import webbrowser
 import zipfile
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+
+from captura_navegador import MENSAJE_DRM, palabras, url_publicitaria
 
 # Algunos programas (instaladores, depuradores, antivirus) dejan SSLKEYLOGFILE apuntando
 # a un archivo en el que no se puede escribir; Python intenta abrirlo en cada conexión
@@ -41,7 +47,7 @@ EXTRA = DATOS / "ytdlp"  # yt-dlp actualizado (tiene prioridad sobre el incluido
 CONFIG = DATOS / "config.json"
 SIN_VENTANA = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 URL_LEGAL = "https://oriol-1.github.io/descargador-de-videos/legal/"
-TERMINOS_VERSION = "2026-11-18"  # cambiarla obliga a volver a aceptar los términos
+TERMINOS_VERSION = "2026-12-09"  # cambiarla obliga a volver a aceptar los términos
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -255,6 +261,7 @@ ERRORES_CONOCIDOS = [
      "El servidor rechazó la descarga. Vuelve a intentarlo en un momento; si sigue fallando, "
      "pulsa «Buscar actualización»."),
     (("No space left", "Errno 28"), "No queda espacio en el disco."),
+    (("DRM protected", "is DRM", "DRM-protected"), MENSAJE_DRM),
     (("Requested format is not available",),
      "La web no ofrece este vídeo en un formato descargable. Prueba «Buscar actualización»."),
 ]
@@ -275,10 +282,99 @@ def par(valor):
 
 # --------------------------------------------------------------------------- trabajo
 
+class SinReproductor(RuntimeError):
+    """El motor no reconoce la web y no hay enlace de descarga: toca detectar en el navegador."""
+
+
+def sin_publicidad(video):
+    if video.get("is_ad") is True or url_publicitaria(video.get("url")):
+        return None
+    formatos = video.get("formats")
+    if formatos:
+        limpios = [f for f in formatos if not url_publicitaria(f.get("url"))]
+        if not limpios:
+            return None
+        if len(limpios) != len(formatos):
+            return {**video, "formats": limpios}
+    return video
+
+
+class EnlacesDescarga(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.enlaces = {}
+
+    def handle_starttag(self, tag, attrs):
+        datos = dict(attrs)
+        patrocinado = "sponsored" in (datos.get("rel") or "").lower().split()
+        if tag == "a" and "download" in datos and datos.get("href") and not patrocinado:
+            self.enlaces[datos["href"]] = datos.get("download") or datos.get("title") or ""
+
+
+def ficha_descarga(ydl, enlace):
+    try:
+        return ydl.extract_info(enlace, download=False, process=False)
+    except yt_dlp.utils.DownloadError as error:
+        if "Unsupported URL:" not in str(error):
+            raise
+    with ydl.urlopen(enlace) as respuesta:
+        pagina = EnlacesDescarga()
+        pagina.feed(respuesta.read(2_000_000).decode("utf-8", errors="replace"))
+        base = respuesta.url
+    candidatos = []
+    for href, titulo in pagina.enlaces.items():
+        url = urljoin(base, href)
+        ruta = urlsplit(url)
+        if ruta.scheme in ("https", "http") and ruta.path.lower().endswith((".mp4", ".webm", ".mov", ".mkv")):
+            candidatos.append({"_type": "url", "url": url, "title": titulo or unquote(ruta.path.rsplit("/", 1)[-1])})
+    if not candidatos:
+        raise SinReproductor("El motor no reconoce el reproductor y la página no publica un enlace de descarga de vídeo compatible. Si la web ofrece «Descargar», copia el enlace de esa opción.")
+    return {"entries": candidatos}
+
+
+def elegir_video(info, objetivo):
+    entradas = info.get("entries")
+    if entradas is None:
+        candidatos = [info]
+    else:
+        candidatos = [v for v in islice(entradas, 101) if v]
+        if len(candidatos) > 100:
+            raise RuntimeError("La lista es demasiado amplia. Pega la ficha de la obra.")
+    referencia = palabras(objetivo or info.get("title") or "")
+    avances = {"trailer", "teaser", "avance"}
+    opciones = []
+    for video in candidatos:
+        video = sin_publicidad(video)
+        if video is None:
+            continue
+        nombres = palabras(video.get("title", ""))
+        fuentes = video.get("formats") or [video]
+        for fuente in fuentes:
+            ruta = urlsplit(fuente.get("url") or "").path
+            nombres.update(palabras(unquote(ruta.rsplit("/", 1)[-1])))
+        exacto = bool(objetivo and objetivo == str(video.get("id", "")))
+        if not exacto and (bool(nombres & avances) != bool(referencia & avances)
+                           or (nombres & {"anuncio", "advertisement"} and not nombres & referencia & {"anuncio", "advertisement"})):
+            continue
+        if objetivo and not exacto and not (referencia - avances <= nombres):
+            continue
+        opciones.append(((exacto, len(referencia & nombres)), video))
+    if not opciones:
+        raise RuntimeError("No se encontró el vídeo solicitado entre las entradas disponibles.")
+    opciones.sort(key=lambda opcion: opcion[0], reverse=True)
+    if len(opciones) > 1 and opciones[0][0] == opciones[1][0]:
+        raise RuntimeError("Hay varios vídeos posibles. Indica el título, el identificador o un enlace más preciso.")
+    return opciones[0][1]
+
+
 class Trabajo:
     """Hace la descarga/unión en un hilo y envía mensajes a la interfaz por una cola."""
 
-    def __init__(self, enlaces, carpeta, cola):
+    def __init__(self, enlaces, carpeta, cola, objetivo="", navegador=False, automatico=False):
+        self.objetivo = objetivo.strip()
+        self.navegador = navegador      # detectar siempre en el navegador
+        self.automatico = automatico    # sin ventana y eligiendo solo (pruebas)
+        self.ordenes = queue.Queue()    # órdenes de la ventana de captura
         self.enlaces = enlaces
         self.carpeta = carpeta
         self.cola = cola
@@ -306,17 +402,22 @@ class Trabajo:
     # ---- flujo principal
     def ejecutar(self):
         temp = None
+        completado = False
+        clave = hashlib.sha256(json.dumps([self.enlaces, self.objetivo]).encode()).hexdigest()[:24]
+        pendiente = self.carpeta / f"_reanudar_{clave}"
         try:
             self.carpeta.mkdir(parents=True, exist_ok=True)
-            for viejo in self.carpeta.glob("_temp_*"):  # restos de cierres bruscos
-                if viejo.is_dir() and time.time() - viejo.stat().st_mtime > 3600:
-                    shutil.rmtree(viejo, ignore_errors=True)
-            temp = self.carpeta / f"_temp_{int(time.time())}"
-            temp.mkdir()
+            temp = self.carpeta / f"_temp_{uuid.uuid4().hex}"
+            try:
+                pendiente.rename(temp)
+                self.log("Recuperando la descarga parcial.")
+            except FileNotFoundError:
+                temp.mkdir()
             if len(self.enlaces) == 1:
                 self.un_video(temp)
             else:
                 self.dos_videos(temp)
+            completado = True
         except Cancelado:
             self.cola.put(("fin", (False, "Operación cancelada.")))
         except Exception as e:  # noqa: BLE001 - se muestra al usuario
@@ -331,6 +432,11 @@ class Trabajo:
                 self.cola.put(("fin", (False, explicado)))
         finally:
             if temp:
+                if not completado and temp.exists() and any(temp.iterdir()):
+                    try:
+                        temp.rename(pendiente)
+                    except OSError:
+                        pass
                 shutil.rmtree(temp, ignore_errors=True)
 
     def un_video(self, temp):
@@ -349,6 +455,13 @@ class Trabajo:
                  "-movflags", "+faststart", str(destino)],
                 info["duracion"],
             )
+        try:
+            self.estado("Comprobando el archivo descargado...")
+            pistas = ["-map", "0:v:0", "-map", "0:a:0" if info["tiene_audio"] else "0:a:0?"]
+            self.ffmpeg(["-xerror", "-i", str(destino), *pistas, "-f", "null", "-"], info["duracion"], verificar=True)
+        except Exception:
+            destino.unlink(missing_ok=True)
+            raise
         self.avance(1)
         self.cola.put(("fin", (True, destino)))
 
@@ -387,7 +500,10 @@ class Trabajo:
         self.cola.put(("fin", (True, destino)))
 
     # ---- descarga con yt-dlp
-    def descargar(self, enlace, temp, base, prefijo):
+    def descargar(self, enlace, temp, base, prefijo, directo=None):
+        """directo: plan de la captura en navegador (cabeceras y cookies) para un enlace ya elegido."""
+        if self.navegador and directo is None:
+            return self.capturar(enlace, temp, base, prefijo)
         trabajo = self
 
         class Registro:
@@ -433,7 +549,6 @@ class Trabajo:
             "ffmpeg_location": FFMPEG,
             "outtmpl": str(temp / f"{base}.%(ext)s"),
             "noplaylist": True,
-            "playlist_items": "1",
             "progress_hooks": [gancho],
             "logger": Registro(),
             "quiet": True,
@@ -441,13 +556,41 @@ class Trabajo:
             "js_runtimes": MOTORES_JS,
             "cachedir": str(DATOS / "cache"),
         }
+        if directo:
+            opciones["http_headers"] = directo["cabeceras"]
+            opciones["cookiefile"] = str(directo["cookies"])
         self.estado(f"{prefijo}obteniendo información...")
         intentos = 3
         for intento in range(1, intentos + 1):
             try:
                 with yt_dlp.YoutubeDL(opciones) as ydl:
-                    info = ydl.extract_info(enlace, download=True)
+                    ficha = {"_type": "url", "url": enlace} if directo else ficha_descarga(ydl, enlace)
+                    visitados = set()
+                    while ficha.get("_type") in ("url", "url_transparent"):
+                        if self.cancelado.is_set():
+                            raise Cancelado
+                        if sin_publicidad(ficha) is None:
+                            raise RuntimeError("El enlace del reproductor apunta a publicidad.")
+                        siguiente = ficha["url"]
+                        if siguiente in visitados or len(visitados) >= 12:
+                            raise RuntimeError("El reproductor devuelve una cadena de enlaces circular o demasiado larga.")
+                        visitados.add(siguiente)
+                        ficha = ydl.extract_info(ficha["url"], download=False, process=False,
+                                                 ie_key=ficha.get("ie_key"))
+                    elegido = elegir_video(ficha, self.objetivo)
+                    identidad = [elegido.get("id"), elegido.get("title"), elegido.get("webpage_url")]
+                    huella = hashlib.sha256(json.dumps(identidad).encode()).hexdigest()[:16]
+                    ydl.params["outtmpl"]["default"] = str(temp / f"{base}_{huella}.%(ext)s")
+                    self.log(f"Vídeo elegido: {elegido.get('title') or elegido.get('id')}")
+                    if self.cancelado.is_set():
+                        raise Cancelado
+                    info = ydl.process_ie_result(elegido, download=True)
                 break
+            except SinReproductor as e:
+                if directo:
+                    raise
+                self.log(f"{e}\nSe abre el navegador para detectar el vídeo que se reproduce.")
+                return self.capturar(enlace, temp, base, prefijo)
             except yt_dlp.utils.DownloadError as e:
                 # Fallos puntuales que se arreglan solos al reintentar: el servidor rechaza
                 # la descarga (403) o falla la conexión interna (p. ej. en el primer arranque).
@@ -458,8 +601,6 @@ class Trabajo:
                     raise
                 motivo = "El servidor rechazó la descarga" if rechazo else "Falló la conexión"
                 self.log(f"{prefijo}{motivo}, reintentando ({intento + 1}/{intentos})...")
-                for resto in temp.glob(f"{base}*"):
-                    resto.unlink(missing_ok=True)
                 time.sleep(2 * intento)
         if self.cancelado.is_set():
             raise Cancelado
@@ -489,6 +630,93 @@ class Trabajo:
             "tiene_audio": acodec not in ("", "none"),
             "h264_aac": vcodec.startswith("avc1") and acodec.startswith("mp4a")
             and archivo.lower().endswith(".mp4"),
+        }
+
+    # ---- captura en el navegador
+    def capturar(self, enlace, temp, base, prefijo):
+        import captura_navegador as cn
+
+        carpeta = temp / f"{base}_navegador"
+        self.estado(f"{prefijo}abriendo el navegador...")
+        captura = cn.Captura(
+            enlace, carpeta, log=self.log, estado=self.estado,
+            avisar=lambda tipo, dato: self.cola.put((tipo, dato)), ordenes=self.ordenes,
+            cancelado=self.cancelado, automatico=self.automatico, perfil=DATOS / "navegador",
+            error_cancelado=Cancelado)
+        try:
+            plan = captura.ejecutar()
+        except BaseException:
+            shutil.rmtree(carpeta, ignore_errors=True)  # incluye cookies.txt: nunca se deja en disco
+            raise
+        finally:
+            self.cola.put(("captura_fin", None))
+        try:
+            return self.descargar_captura(plan, carpeta, temp, base, prefijo)
+        finally:
+            shutil.rmtree(carpeta, ignore_errors=True)
+
+    def descargar_captura(self, plan, carpeta, temp, base, prefijo):
+        import captura_navegador as cn
+
+        opcion, titulo = plan["opcion"], plan["titulo"]
+        manifiesto = opcion["manifiesto"] or {}
+        self.log(f"{prefijo}{titulo}")
+
+        if opcion["url"] and not manifiesto.get("anuncio_seg"):
+            try:
+                info = self.descargar(opcion["url"], temp, base, prefijo, directo=plan)
+                info["title"] = titulo
+                if not info["vcodec"] or info["vcodec"] == "none":  # enlace directo: se mira el archivo
+                    datos = cn.analizar_archivo(FFMPEG, info["archivo"])
+                    info.update({k: datos[k] or info[k] for k in ("ancho", "alto", "fps", "vcodec", "acodec", "asr")})
+                    info["tiene_audio"] = bool(datos["acodec"])
+                    info["h264_aac"] = datos["vcodec"] == "avc1" and datos["acodec"] in ("mp4a", "") \
+                        and info["archivo"].lower().endswith(".mp4")
+                return info
+            except Cancelado:
+                raise
+            except Exception as e:  # noqa: BLE001 - se prueba otra vía
+                if self.cancelado.is_set():
+                    raise Cancelado from e
+                anotar(f"captura: yt-dlp falló con {opcion['url']}: {e}")
+                detalle = ANSI.sub("", str(e)).replace("ERROR: ", "").strip().splitlines()[0][:120]
+                self.log(f"El motor no pudo con ese enlace ({detalle}); "
+                         "se prueba con la copia recibida por el navegador.")
+
+        archivo = duracion = None
+        if opcion["tipo"] in ("hls", "dash"):
+            self.estado(f"{prefijo}descargando los segmentos sin anuncios...")
+            funcion = cn.descargar_hls_local if opcion["tipo"] == "hls" else cn.descargar_dash_local
+            try:
+                archivo, duracion = funcion(plan, carpeta, self.ffmpeg)
+            except Cancelado:
+                raise
+            except Exception as e:  # noqa: BLE001
+                if self.cancelado.is_set():
+                    raise Cancelado from e
+                anotar(f"captura: descarga de segmentos falló: {e}")
+                self.log(f"No se pudieron descargar los segmentos: {str(e)[:160]}")
+        if archivo is None:
+            if not plan["buffers"]:
+                raise RuntimeError("No se pudo descargar el vídeo detectado y no hay copia del reproductor.")
+            if not opcion["completo"]:
+                raise RuntimeError("No se pudo descargar el vídeo detectado y el reproductor no lo cargó "
+                                   "entero. Vuelve a intentarlo, reprodúcelo hasta el final y elige "
+                                   "la «copia de memoria».")
+            self.estado(f"{prefijo}uniendo lo que cargó el reproductor...")
+            archivo, duracion = cn.reconstruir_memoria(plan, carpeta, self.ffmpeg, self.log)
+
+        archivo = Path(shutil.move(str(archivo), str(temp / f"{base}_captura{Path(archivo).suffix}")))
+        datos = cn.analizar_archivo(FFMPEG, archivo)
+        self.log(f"   {datos['ancho']}x{datos['alto']}, {datos['fps'] or '?'} fps, "
+                 f"{datos['vcodec'] or '?'}/{datos['acodec'] or '?'}")
+        self.avance(1)
+        return {
+            "archivo": str(archivo), "title": titulo, **{k: datos[k] for k in ("ancho", "alto", "fps", "vcodec", "acodec", "asr")},
+            "duracion": float(duracion or datos["duracion"] or 0),
+            "tiene_audio": bool(datos["acodec"]),
+            "h264_aac": datos["vcodec"] == "avc1" and datos["acodec"] in ("mp4a", "")
+            and str(archivo).lower().endswith(".mp4"),
         }
 
     @staticmethod
@@ -532,7 +760,7 @@ class Trabajo:
         )
 
     # ---- ffmpeg con progreso
-    def ffmpeg(self, argumentos, duracion_total):
+    def ffmpeg(self, argumentos, duracion_total, verificar=False):
         comando = [FFMPEG, "-y", "-hide_banner", "-loglevel", "error",
                    "-progress", "pipe:1", "-nostats", *argumentos]
         self.proceso = subprocess.Popen(
@@ -544,19 +772,25 @@ class Trabajo:
             target=lambda: errores.extend(self.proceso.stderr), daemon=True
         )
         lector.start()
+        segundos = 0
         for linea in self.proceso.stdout:
             clave, _, valor = linea.strip().partition("=")
             if clave in ("out_time_us", "out_time_ms") and duracion_total and valor.isdigit():
-                self.avance(int(valor) / 1_000_000 / duracion_total)
+                segundos = max(segundos, int(valor) / 1_000_000)
+                self.avance(segundos / duracion_total)
         self.proceso.wait()
         lector.join(timeout=2)
         if self.cancelado.is_set():
-            Path(argumentos[-1]).unlink(missing_ok=True)
+            if not verificar:
+                Path(argumentos[-1]).unlink(missing_ok=True)
             raise Cancelado
         if self.proceso.returncode != 0:
-            Path(argumentos[-1]).unlink(missing_ok=True)
+            if not verificar:
+                Path(argumentos[-1]).unlink(missing_ok=True)
             detalle = "".join(errores[-5:]).strip() or f"código {self.proceso.returncode}"
             raise RuntimeError(f"ffmpeg falló: {detalle}")
+        if verificar and duracion_total and abs(segundos - duracion_total) > max(3, duracion_total * 0.01):
+            raise RuntimeError("La duración del archivo difiere de la anunciada por el reproductor.")
 
 
 # --------------------------------------------------------------------------- interfaz
@@ -629,6 +863,22 @@ class App(tk.Tk):
         fila += 1
 
         self.bloque2 = ttk.Frame(marco)
+        self.objetivo = tk.StringVar()
+        self.fila_objetivo = ttk.Frame(marco)
+        self.fila_objetivo.grid(row=fila, column=0, sticky="ew")
+        self.fila_objetivo.columnconfigure(1, weight=1)
+        ttk.Label(self.fila_objetivo, text="Título o ID buscado (opcional)").grid(row=0, column=0)
+        entrada_objetivo = ttk.Entry(self.fila_objetivo, textvariable=self.objetivo)
+        entrada_objetivo.grid(row=0, column=1, sticky="ew", padx=6)
+        self.controles.append(entrada_objetivo)
+        self.usar_navegador = tk.BooleanVar(value=False)
+        casilla = ttk.Checkbutton(
+            self.fila_objetivo, variable=self.usar_navegador,
+            text="Detectar el vídeo en el navegador (para webs que el motor no reconoce)")
+        casilla.grid(row=1, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        self.controles.append(casilla)
+        self.ventana_captura = None
+        fila += 1
         self.bloque2.grid(row=fila, column=0, sticky="ew")
         self.bloque2.columnconfigure(0, weight=1)
         ttk.Label(self.bloque2, text="Enlace 2 (va después del 1)").grid(row=0, column=0, sticky="w")
@@ -772,9 +1022,11 @@ class App(tk.Tk):
     # ---- modo
     def cambiar_modo(self):
         if self.modo.get() == "dos":
+            self.fila_objetivo.grid_remove()
             self.etiqueta1.configure(text="Enlace 1 (va primero)")
             self.bloque2.grid()
         else:
+            self.fila_objetivo.grid()
             self.etiqueta1.configure(text="Enlace del vídeo")
             self.bloque2.grid_remove()
         self.actualizar_texto_modo()
@@ -853,7 +1105,9 @@ class App(tk.Tk):
         self.barra["value"] = 0
         self.estado.configure(text="Empezando...", style="Normal.TLabel")
         self.escribir("—" * 40)
-        self.trabajo = Trabajo(enlaces, self.carpeta, self.cola)
+        uno = len(enlaces) == 1
+        self.trabajo = Trabajo(enlaces, self.carpeta, self.cola, self.objetivo.get() if uno else "",
+                               navegador=uno and self.usar_navegador.get())
         self.hilo = threading.Thread(target=self.trabajo.ejecutar, daemon=True)
         self.hilo.start()
 
@@ -884,12 +1138,23 @@ class App(tk.Tk):
                     self.aviso_version.configure(text=f"Nueva versión disponible: {dato}")
                 elif tipo == "actualizado":
                     self.fin_actualizacion(*dato)
+                elif tipo == "flujos" and self.trabajo:
+                    if not self.ventana_captura or not self.ventana_captura.winfo_exists():
+                        self.ventana_captura = VentanaCaptura(self, self.trabajo)
+                    self.ventana_captura.mostrar(dato)
+                elif tipo == "captura_fin" and self.ventana_captura:
+                    if self.ventana_captura.winfo_exists():
+                        self.ventana_captura.destroy()
+                    self.ventana_captura = None
         except queue.Empty:
             pass
         self.after(100, self.revisar_cola)
 
     def terminar(self, ok, dato):
         self.trabajo = None
+        if self.ventana_captura and self.ventana_captura.winfo_exists():
+            self.ventana_captura.destroy()
+        self.ventana_captura = None
         self.bloquear(False)
         if ok:
             self.barra["value"] = 100
@@ -1027,12 +1292,109 @@ class App(tk.Tk):
             self.destroy()
 
 
+class VentanaCaptura(tk.Toplevel):
+    """Lista en vivo de los vídeos que detecta el navegador; el usuario elige cuál descargar."""
+
+    ICONOS = {"candidato": "🎬 vídeo", "anuncio": "📢 anuncio", "drm": "🔒 DRM"}
+    ORIGEN = {"hls": "HLS", "dash": "DASH", "directo": "Enlace directo", "memoria": "Copia de memoria"}
+
+    def __init__(self, app, trabajo):
+        super().__init__(app)
+        self.trabajo = trabajo
+        self.opciones = {}
+        self.principal = None
+        self.title("Vídeos detectados en el navegador")
+        self.transient(app)
+        self.geometry("760x340")
+        marco = ttk.Frame(self, padding=12)
+        marco.pack(fill="both", expand=True)
+        ttk.Label(marco, wraplength=720, justify="left", text=(
+            "Reproduce el vídeo en la ventana del navegador (inicia sesión o acepta las cookies si "
+            "hace falta). Aquí aparece lo que se va cargando: los anuncios y lo protegido con DRM se "
+            "marcan y no se eligen.")).pack(anchor="w")
+        columnas = ("tipo", "origen", "calidad", "duracion", "señales")
+        self.tabla = ttk.Treeview(marco, columns=columnas, show="headings", height=7, selectmode="browse")
+        for col, texto, ancho in zip(columnas, ("Tipo", "Origen", "Calidad", "Duración", "Señales"),
+                                     (100, 120, 90, 80, 340)):
+            self.tabla.heading(col, text=texto)
+            self.tabla.column(col, width=ancho, stretch=col == "señales")
+        self.tabla.pack(fill="both", expand=True, pady=8)
+        self.tabla.bind("<<TreeviewSelect>>", lambda _: self.revisar_boton())
+        self.nota = ttk.Label(marco, style="Nota.TLabel", wraplength=720)
+        self.nota.pack(anchor="w")
+        botones = ttk.Frame(marco)
+        botones.pack(fill="x", pady=(8, 0))
+        self.boton = ttk.Button(botones, text="Descargar el seleccionado", style="Grande.TButton",
+                                command=self.elegir, state="disabled")
+        self.boton.pack(side="right")
+        ttk.Button(botones, text="Reproducir rápido (×8)",
+                   command=lambda: trabajo.ordenes.put(("acelerar", None))).pack(side="left")
+        ttk.Button(botones, text="Cancelar", command=self.cancelar).pack(side="right", padx=8)
+        self.protocol("WM_DELETE_WINDOW", self.cancelar)
+
+    def mostrar(self, dato):
+        seleccion = self.tabla.selection()
+        self.opciones = {o["id"]: o for o in dato["opciones"]}
+        self.tabla.delete(*self.tabla.get_children())
+        for o in dato["opciones"]:
+            calidad = f"{o['ancho']}x{o['alto']}" if o.get("alto") else "?"
+            duracion = self.reloj(o["duracion"]) if o.get("duracion") else "?"
+            senales = "; ".join(o["motivos"])
+            if o["tipo"] == "memoria":
+                senales = (f"cargado {o['memoria']:.0f} s" + (" (completo)" if o["completo"] else "")
+                           + ("; " + senales if senales else ""))
+            estado = "🎬 principal" if o["id"] == dato["principal"] else self.ICONOS[o["estado"]]
+            self.tabla.insert("", "end", iid=o["id"], values=(
+                estado, self.ORIGEN.get(o["tipo"], o["tipo"]), calidad, duracion, senales))
+        if seleccion and seleccion[0] in self.opciones:
+            self.tabla.selection_set(seleccion[0])
+        elif dato["principal"] and self.principal != dato["principal"]:
+            self.tabla.selection_set(dato["principal"])
+        self.principal = dato["principal"]
+        nota = dato.get("nota") or ""
+        if dato.get("ambigua"):
+            nota = ("Hay varios vídeos posibles: elige tú el correcto. " + nota).strip()
+        elif not dato["opciones"]:
+            nota = "Todavía no se ha detectado ningún vídeo. Pulsa ▶ en la página."
+        self.nota.configure(text=nota)
+        self.revisar_boton()
+
+    @staticmethod
+    def reloj(segundos):
+        h, resto = divmod(int(round(segundos)), 3600)
+        return f"{h}:{resto // 60:02d}:{resto % 60:02d}" if h else f"{resto // 60}:{resto % 60:02d}"
+
+    def revisar_boton(self):
+        seleccion = self.tabla.selection()
+        apta = bool(seleccion) and self.opciones.get(seleccion[0], {}).get("estado") == "candidato"
+        self.boton.configure(state="normal" if apta else "disabled")
+
+    def elegir(self):
+        seleccion = self.tabla.selection()
+        if seleccion:
+            self.trabajo.ordenes.put(("elegir", seleccion[0]))
+            self.boton.configure(text="Preparando...")
+
+    def cancelar(self):
+        self.trabajo.cancelar()
+        self.destroy()
+
+
 def autoprueba(argumentos):
     """Modo sin ventana para comprobar el .exe:
     --autoprueba CARPETA ENLACE [ENLACE2]  -> escribe CARPETA/resultado.txt"""
+    argumentos = list(argumentos)
+    navegador = "--navegador" in argumentos
+    if navegador:
+        argumentos.remove("--navegador")
+    objetivo = ""
+    if "--objetivo" in argumentos:
+        indice = argumentos.index("--objetivo")
+        objetivo = argumentos[indice + 1]
+        del argumentos[indice:indice + 2]
     carpeta, enlaces = Path(argumentos[0]), argumentos[1:3]
     cola = queue.Queue()
-    Trabajo(enlaces, carpeta, cola).ejecutar()
+    Trabajo(enlaces, carpeta, cola, objetivo, navegador=navegador, automatico=True).ejecutar()
     lineas = [f"yt-dlp {yt_dlp.version.__version__} | motores JS {MOTORES_JS} | ffmpeg {FFMPEG}"]
     while not cola.empty():
         tipo, dato = cola.get()
